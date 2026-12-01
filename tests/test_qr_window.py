@@ -9,6 +9,7 @@ from line_desktop_mcp.qr_window import (
     TARGET_QR_PX,
     card_size,
     dark_cells,
+    fit_font_size,
     format_pin,
     scale_for,
 )
@@ -54,6 +55,35 @@ def test_card_size_grows_for_a_wide_line_of_text() -> None:
 
 def test_card_size_never_clips_the_qr() -> None:
     assert card_size((320, 320), (100, 80)) == (320, 320)
+
+
+def test_card_size_makes_room_for_a_wide_pin() -> None:
+    # The PIN sits inside the content box, so it needs its own floor and margin.
+    assert card_size((320, 320), (100, 80), pin_width=500) == (524, 320)
+
+
+def test_card_size_keeps_the_qr_floor_for_a_narrow_pin() -> None:
+    assert card_size((320, 320), (100, 80), pin_width=100) == (320, 320)
+
+
+def test_fit_font_size_keeps_the_base_size_when_it_fits() -> None:
+    assert fit_font_size(200, 400, 34) == 34
+
+
+def test_fit_font_size_scales_down_to_the_available_width() -> None:
+    assert fit_font_size(400, 200, 34) == 17
+
+
+def test_fit_font_size_never_goes_below_the_minimum() -> None:
+    assert fit_font_size(4000, 100, 34, minimum=20) == 20
+
+
+def test_fit_font_size_never_exceeds_the_base_size() -> None:
+    assert fit_font_size(4000, 100, 10, minimum=20) == 10
+
+
+def test_fit_font_size_keeps_the_base_for_an_unmeasurable_width() -> None:
+    assert fit_font_size(0, 0, 34) == 34
 
 
 def test_scale_for_fits_the_reserved_box() -> None:
