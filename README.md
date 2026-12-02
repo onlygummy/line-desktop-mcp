@@ -7,7 +7,7 @@
 An MCP server that reads your own LINE chats. It logs in by scanning a QR code in a Tk window,
 lists chats, returns messages with their images, and can sign out again. It uses the unofficial
 OkLine SDK and FastMCP.
-Version 4.0.0. It is not affiliated with LINE Corporation or LY Corporation.
+Version 4.0.1. It is not affiliated with LINE Corporation or LY Corporation.
 
 > **Read this first: Terms of Service.** Automating a personal LINE account
 > violates LINE's Terms of Service. Your account can be restricted or banned.

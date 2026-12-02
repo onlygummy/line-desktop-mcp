@@ -10,6 +10,8 @@ Call this tool first.
   `already_logged_in: true` and `ui: "none"`, and no window opens.
 - Otherwise it opens a Tk window titled `Line Desktop MCP` in a child process,
   shows the QR code and any PIN LINE asks for, and waits.
+- The window sizes itself to the QR code and to the PIN, so the digits always
+  fit inside the card.
 - On success it saves the session file and returns `already_logged_in: false`
   with `ui: "window"`. A finished window closes itself after about a second.
 - Closing the window stops the wait and saves nothing.

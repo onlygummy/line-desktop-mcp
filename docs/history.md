@@ -16,6 +16,12 @@ repository.
 
 "Desktop" in the name is inherited. It does not mean the LINE desktop app.
 
+## v4.0.1
+
+This patch fixes the login window so the PIN that LINE asks for stays inside
+the card. The card now measures the PIN and widens to fit it, and the digits
+shrink on a small screen. No tools or behaviour changed.
+
 ## After v4
 
 The tool surface is `login`, `logout`, `list_chats`, `get_messages`,
