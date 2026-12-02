@@ -2,7 +2,7 @@
 
 ## What this server holds
 
-`line-desktop-mcp` 4.0.0 logs in to your own LINE account by QR and keeps a
+`line-desktop-mcp` 4.0.1 logs in to your own LINE account by QR and keeps a
 local, plaintext copy of what it reads. Everything lives in one directory:
 `LINE_DESKTOP_MCP_HOME` when set, otherwise `%LOCALAPPDATA%\line-desktop-mcp` on
 Windows or `~/.local/share/line-desktop-mcp` elsewhere. The paths and what each
