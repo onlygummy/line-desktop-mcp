@@ -34,12 +34,16 @@ Fixes for the errors the server and its dependencies report.
 - **A result looks out of date.** `stale: true` means LINE was unreachable and
   the data came from the archive. Retry when the network is back.
 - **A chat you expect is missing from `list_chats`.** `list_chats` pages
-  through every chat on the account, including old and dormant ones, so a chat
-  present on LINE is in the listing; the default `limit` of 30 shows only the
-  first 30. Filter with `query` or raise `limit`. Each chat carries `active`:
-  `false` marks a dormant chat, whose metadata is listed but whose message
-  content LINE will not return. See [Dormant chats](#dormant-chats). The first
-  listing after start costs one LINE request per 100 chats.
+  through every chat on the account, including old and dormant ones; the
+  default `limit` of 30 shows only the first 30. Filter with `query` or raise
+  `limit`.
+  An unnamed dormant chat, with no name from LINE, contacts, or the last sender,
+  is intentionally omitted rather than listed under a `Chat <mid>` stub. Open it
+  in the LINE app or make it active to see it again with a name or stub. Each
+  listed chat carries `active`: `false` marks a dormant chat, whose metadata is
+  listed but whose message content LINE will not return. See
+  [Dormant chats](#dormant-chats). The first listing after start costs one LINE
+  request per 100 chats.
 - **A chat name in a group shows a mid prefix.** LINE does not put sender names
   in group messages. The server resolves the name when it can, and shows the mid
   when it cannot.
@@ -50,12 +54,14 @@ Symptom: a chat returns no messages, and `get_messages` returns `dormant: true`.
 
 LINE keeps an active window of roughly the last 14 days of activity. A chat
 inside that window has `active: true` in `list_chats` and returns its history
-normally, even weeks back. A quiet chat outside the window is dormant: it is
-listed with `active: false` and its metadata (id, name, unread count, last
-delivered message id and time), but LINE returns no message content for it.
+normally, even weeks back. A quiet chat outside the window is dormant: if it
+has a resolvable name it is listed with `active: false` and its metadata (id,
+name, unread count, last delivered message id and time), but LINE returns no
+message content for it. An unnamed dormant chat is omitted from `list_chats`;
+open it in the LINE app or make it active to see it with a name or stub.
 
-For a dormant chat, `get_messages` still resolves the chat by mid or name and
-adds a `note`. It shows only messages already in the local archive from the
+For a listed dormant chat, `get_messages` still resolves the chat by mid or
+name and adds a `note`. It shows only messages already in the local archive from the
 time this machine read the chat while it was active. If rows are archived,
 `source` is `mixed` and `stale` may be false; otherwise `returned` is 0,
 `source` is `api`, and `stale` is false. Do not treat this as an empty chat.

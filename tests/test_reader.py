@@ -317,6 +317,37 @@ def test_an_unresolvable_chat_keeps_the_mid_stub(session_file: Path) -> None:
     assert chat["name"] == "Chat u9abcd"
 
 
+def test_an_unresolvable_dormant_chat_is_hidden(session_file: Path) -> None:
+    mid = "U8ywwO123456"
+    api = PagedDirectoryApi(
+        pages={
+            (False, None): {"messageBoxes": [_box(mid)], "hasNext": False},
+            (True, None): {"messageBoxes": [], "hasNext": False},
+        },
+        chats=[{"chatMid": mid, "type": 2}],
+        contacts={},
+    )
+
+    assert _reader(session_file, api=api).directory() == []
+
+
+def test_an_unresolvable_active_chat_keeps_the_mid_stub(session_file: Path) -> None:
+    mid = "U8ywwO123456"
+    api = PagedDirectoryApi(
+        pages={
+            (False, None): {"messageBoxes": [_box(mid)], "hasNext": False},
+            (True, None): {"messageBoxes": [_box(mid)], "hasNext": False},
+        },
+        chats=[{"chatMid": mid, "type": 2}],
+        contacts={},
+    )
+
+    (chat,) = _reader(session_file, api=api).directory()
+
+    assert chat["name"] == "Chat U8ywwO"
+    assert chat["active"] is True
+
+
 def test_directory_walks_every_message_box_page(session_file: Path) -> None:
     api = PagedDirectoryApi(
         pages={

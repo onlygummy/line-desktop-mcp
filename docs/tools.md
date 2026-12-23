@@ -32,13 +32,17 @@ own page.
 - `source` is `api`, `mixed`, or `db`.
 - `stale: true` means LINE was unreachable and the result came from the archive.
 - `list_chats`, `unread`, and chat lookup in `get_messages` and
-  `search_messages` cover every chat on the account, including old and dormant
-  chats, paged from LINE at one request per 100 chats and cached for five
-  minutes. Each listed chat carries `active`: `false` marks a chat outside
-  LINE's active window (roughly the last 14 days of activity). LINE returns no
-  message content for a dormant chat, so `get_messages` marks it
-  `dormant: true` and adds a `note`; see
-  [Dormant chats](troubleshooting.md#dormant-chats).
+  `search_messages` share one chat directory that pages every chat on the
+  account, including old and dormant chats, at one request per 100 chats and
+  cached for five minutes. Each listed chat carries `active`: `false` marks a
+  chat outside LINE's active window (roughly the last 14 days of activity). A
+  dormant chat with no resolvable name (no LINE name, contact or peer name, or
+  last sender name) is omitted instead of listed under a `Chat <mid>` stub, so
+  counts, `unread`, and lookup by name or mid skip it while it is hidden; an
+  active unnamed chat keeps the stub. The offline archive fallback drops
+  archived rows carrying that stub. LINE returns no message content for a
+  dormant chat, so `get_messages` marks it `dormant: true` and adds a `note`;
+  see [Dormant chats](troubleshooting.md#dormant-chats).
 - `partial: true` only when the five-page budget ran out. A short chat is not
   partial.
 - `sealed: true` means the message is Letter-Sealed and the session could not

@@ -2,7 +2,7 @@
 
 ## What this server holds
 
-`line-desktop-mcp` 5.0.0 logs in to your own LINE account by QR and keeps a
+`line-desktop-mcp` 5.0.1 logs in to your own LINE account by QR and keeps a
 local, plaintext copy of the messages it reads. Everything lives in one
 directory: `LINE_DESKTOP_MCP_HOME` when set, otherwise
 `%LOCALAPPDATA%\line-desktop-mcp` on Windows or
@@ -78,7 +78,7 @@ your trust in the client and provider.
 - `strict_input_validation=True`: an argument of the wrong JSON type, such as
   `"10"` for an integer field, is rejected with a validation error instead of
   being coerced. Valid JSON numbers still work for integer and float fields.
-- The server reports its own version (5.0.0) and the repository URL as metadata.
+- The server reports its own version (5.0.1) and the repository URL as metadata.
 - `main()` calls `mcp.run(transport="stdio")` explicitly, so the server never
   opens a network listener. Its MCP channel is stdio only.
 - The QR window child process runs as

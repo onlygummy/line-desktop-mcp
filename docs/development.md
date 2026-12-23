@@ -66,8 +66,11 @@ scripts/
   `requests.Session` and the Node signer are not thread safe.
 - The chat directory walks every `getMessageBoxes` page with `minChatId` and
   `hasNext` and `activeOnly=false`, so old and dormant chats are listed. It
-  also walks the `activeOnly=true` pages and tags each chat `active`. Chats are
-  deduplicated by id and the result is cached for five minutes.
+  also walks the `activeOnly=true` pages and tags each chat `active`. A dormant
+  chat with no resolvable name is skipped instead of listed under a `Chat <mid>`
+  stub; an active unresolved chat keeps it. Chats are deduplicated by id and the
+  result is cached for five minutes. The offline archive fallback drops
+  archived rows named with that stub.
 - The archive is one SQLite connection with WAL.
 - `logout` revokes the session on LINE, closes the client while holding the call
   lock, then deletes the session file. It also deletes a leftover `qr.txt`, even

@@ -105,6 +105,21 @@ def test_falls_back_to_the_archive_when_line_fails(archive: Archive) -> None:
     assert [chat["mid"] for chat in result["chats"]] == ["c1", "c2"]
 
 
+def test_archived_placeholder_chat_is_hidden_when_offline(archive: Archive) -> None:
+    archive.upsert_chats(
+        [
+            *CHATS,
+            {"mid": "U8ywwO123", "name": "Chat U8ywwO", "kind": "dm", "unread": 0},
+        ]
+    )
+    reader = FakeReader(chats=ToolError("LINE request failed: offline"))
+
+    result = _call(reader, archive)
+
+    assert result["stale"] is True
+    assert [chat["mid"] for chat in result["chats"]] == ["c1", "c2"]
+
+
 def test_raises_when_everything_fails(archive: Archive) -> None:
     reader = FakeReader(chats=ToolError("LINE request failed: offline"))
 
