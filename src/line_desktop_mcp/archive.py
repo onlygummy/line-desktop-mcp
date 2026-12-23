@@ -1,11 +1,11 @@
-"""Local SQLite archive of chats, messages and downloaded media.
+"""Local SQLite archive of chats and messages.
 
 Single responsibility: storage. Nothing here talks to LINE, and nothing here
 decides what a message means -- callers pass rows produced by `view`.
 
 The database is the reason this server is not read-only toward the machine:
-it keeps a plaintext copy of every message it has served, plus a backup of
-every image. See SECURITY.md.
+it keeps a plaintext copy of every message it has served. Images are not
+saved to disk. See SECURITY.md.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from line_desktop_mcp import media, paths
+from line_desktop_mcp import paths
 
 SCHEMA_VERSION = 1
 
@@ -47,17 +47,6 @@ CREATE TABLE IF NOT EXISTS messages (
 
 CREATE INDEX IF NOT EXISTS idx_messages_chat_time
     ON messages(chat_mid, delivered_ms DESC);
-
-CREATE TABLE IF NOT EXISTS media (
-    message_id TEXT PRIMARY KEY,
-    chat_mid   TEXT NOT NULL,
-    rel_path   TEXT NOT NULL,
-    ext        TEXT NOT NULL,
-    bytes      INTEGER NOT NULL,
-    sha256     TEXT NOT NULL,
-    sealed     INTEGER NOT NULL DEFAULT 0,
-    saved_ms   INTEGER NOT NULL
-);
 """
 
 
@@ -228,6 +217,23 @@ class Archive:
             )
             return dict(row) if row else None
 
+    def message_by_id(self, message_id: str) -> dict[str, Any] | None:
+        """One archived message by id, or None when it was never read.
+
+        Message ids are the primary key, so a lookup needs no chat mid.
+        """
+        with self._lock:
+            row = (
+                self._connection()
+                .execute(
+                    "SELECT id, chat_mid, from_mid, from_name, delivered_ms, kind, "
+                    "text, sealed, content_type, raw_json FROM messages WHERE id = ?",
+                    (message_id,),
+                )
+                .fetchone()
+            )
+            return dict(row) if row else None
+
     def messages_after(self, chat_mid: str, after_ms: int, limit: int) -> list[dict[str, Any]]:
         """Oldest messages newer than a moment, for the context after an anchor.
 
@@ -387,52 +393,6 @@ class Archive:
                 f"SELECT id FROM messages WHERE id IN ({placeholders})", ids
             )
             return {str(row[0]) for row in cur.fetchall()}
-
-    # -- media --------------------------------------------------------------
-    def media_path(self, chat_mid: str, message_id: str, ext: str) -> Path:
-        """Absolute path for one media file, inside the media directory only."""
-        root = paths.media_dir()
-        folder = root / media.safe_component(chat_mid)
-        target = folder / f"{media.safe_component(message_id)}.{media.safe_component(ext)}"
-        if root.resolve() not in target.resolve().parents:
-            raise ValueError(f"media path escaped the media directory: {target}")
-        return target
-
-    def record_media(
-        self, message_id: str, chat_mid: str, path: Path, data: bytes, ext: str
-    ) -> dict[str, Any]:
-        rel = path.relative_to(paths.media_dir()).as_posix()
-        digest = media.sha256(data)
-        with self._lock:
-            conn = self._connection()
-            conn.execute(
-                """
-                INSERT INTO media (message_id, chat_mid, rel_path, ext, bytes, sha256, sealed, saved_ms)
-                VALUES (?, ?, ?, ?, ?, ?, 0, ?)
-                ON CONFLICT(message_id) DO UPDATE SET
-                    rel_path = excluded.rel_path,
-                    ext = excluded.ext,
-                    bytes = excluded.bytes,
-                    sha256 = excluded.sha256,
-                    saved_ms = excluded.saved_ms
-                """,
-                (message_id, chat_mid, rel, ext, len(data), digest, int(time.time() * 1000)),
-            )
-            conn.commit()
-        return {"message_id": message_id, "rel_path": rel, "bytes": len(data), "ext": ext}
-
-    def media_for(self, message_ids: Iterable[str]) -> dict[str, dict[str, Any]]:
-        ids = [str(mid) for mid in message_ids if mid]
-        if not ids:
-            return {}
-        placeholders = ",".join("?" * len(ids))
-        with self._lock:
-            cur = self._connection().execute(
-                f"SELECT message_id, chat_mid, rel_path, ext, bytes, sha256 "
-                f"FROM media WHERE message_id IN ({placeholders})",
-                ids,
-            )
-            return {str(row["message_id"]): dict(row) for row in cur.fetchall()}
 
 
 def _filters(

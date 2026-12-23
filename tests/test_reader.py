@@ -210,6 +210,30 @@ class DirectoryApi(FakeApi):
         }
 
 
+class PagedDirectoryApi(DirectoryApi):
+    """DirectoryApi that serves message boxes as (active_only, cursor) pages."""
+
+    def __init__(self, *, pages, chats, contacts):
+        super().__init__(boxes=[], chats=chats, contacts=contacts)
+        self._pages = pages
+        self.box_calls: list[dict] = []
+
+    def get_message_boxes(self, **kwargs):
+        self.box_calls.append(dict(kwargs))
+        key = (bool(kwargs.get("active_only", True)), kwargs.get("min_chat_id"))
+        page = self._pages.get(key)
+        return page if isinstance(page, dict) else {"messageBoxes": [], "hasNext": False}
+
+
+def _group(mid: str, name: str) -> dict:
+    return {
+        "chatMid": mid,
+        "chatName": name,
+        "type": 0,
+        "extra": {"groupExtra": {"memberMids": ["u1", "u2"]}},
+    }
+
+
 def _box(mid: str, *, sender: str = "", unread: int = 0) -> dict:
     return {
         "id": mid,
@@ -291,6 +315,57 @@ def test_an_unresolvable_chat_keeps_the_mid_stub(session_file: Path) -> None:
     (chat,) = _reader(session_file, api=api).directory()
 
     assert chat["name"] == "Chat u9abcd"
+
+
+def test_directory_walks_every_message_box_page(session_file: Path) -> None:
+    api = PagedDirectoryApi(
+        pages={
+            (False, None): {"messageBoxes": [_box("c_new", sender="u2")], "hasNext": True},
+            (False, "c_new"): {"messageBoxes": [_box("c_old", sender="u2")], "hasNext": False},
+            (True, None): {"messageBoxes": [_box("c_new", sender="u2")], "hasNext": False},
+        },
+        chats=[_group("c_new", "New room"), _group("c_old", "Old room")],
+        contacts={"u2": "Mint"},
+    )
+
+    chats = _reader(session_file, api=api).directory()
+
+    assert [chat["mid"] for chat in chats] == ["c_new", "c_old"]
+    assert [chat["active"] for chat in chats] == [True, False]
+    assert chats[1]["name"] == "Old room"
+    all_calls = [call for call in api.box_calls if call["active_only"] is False]
+    assert [call["min_chat_id"] for call in all_calls] == [None, "c_new"]
+    assert all(call["limit"] == reader_module.CHAT_PAGE_LIMIT for call in api.box_calls)
+    assert api.box_calls[-1]["active_only"] is True
+
+
+def test_directory_stops_when_has_next_is_false(session_file: Path) -> None:
+    api = PagedDirectoryApi(
+        pages={(False, None): {"messageBoxes": [_box("c1", sender="u2")], "hasNext": False}},
+        chats=[_group("c1", "Family")],
+        contacts={"u2": "Mint"},
+    )
+
+    chats = _reader(session_file, api=api).directory()
+
+    assert [chat["mid"] for chat in chats] == ["c1"]
+    all_calls = [call for call in api.box_calls if call["active_only"] is False]
+    assert len(all_calls) == 1
+
+
+def test_directory_stops_when_a_cursor_repeats(session_file: Path) -> None:
+    page = {"messageBoxes": [_box("c1", sender="u2")], "hasNext": True}
+    api = PagedDirectoryApi(
+        pages={(False, None): page, (False, "c1"): page},
+        chats=[_group("c1", "Family")],
+        contacts={"u2": "Mint"},
+    )
+
+    chats = _reader(session_file, api=api).directory()
+
+    assert [chat["mid"] for chat in chats] == ["c1"]
+    all_calls = [call for call in api.box_calls if call["active_only"] is False]
+    assert len(all_calls) == 2
 
 
 def test_revoke_invalidates_the_session_on_line(session_file: Path) -> None:

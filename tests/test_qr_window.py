@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 from okline.qrterm import qr_matrix
 
 from line_desktop_mcp import qr_window
@@ -107,3 +109,23 @@ def test_a_window_that_cannot_launch_is_reported(monkeypatch) -> None:
 
     assert window.error is not None
     assert "could not be started" in window.error
+
+
+def test_the_window_child_runs_isolated_from_the_working_directory(monkeypatch) -> None:
+    captured: list[str] = []
+
+    class ExitedProcess:
+        def wait(self, timeout=None):
+            return 0
+
+    def fake_popen(args, **kwargs):
+        captured.extend(args)
+        return ExitedProcess()
+
+    monkeypatch.setattr(qr_window.subprocess, "Popen", fake_popen)
+    window = qr_window.QRWindow()
+
+    window.start()
+
+    assert captured[:4] == [sys.executable, "-I", "-m", "line_desktop_mcp.qr_window"]
+    assert window.error is not None

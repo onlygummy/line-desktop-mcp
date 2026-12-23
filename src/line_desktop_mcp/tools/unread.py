@@ -3,21 +3,21 @@
 `get_messages` answers "read this chat". This answers "what did I miss", so it
 stops at the newest few messages of each unread chat and never pages back.
 Every message it reads is archived like any other read, and nothing is marked
-as read on LINE.
+as read on LINE. Image messages come back as rows only; `get_image` fetches
+one image per request.
 """
 
 from __future__ import annotations
 
-import json
+from collections.abc import Callable
 from typing import Annotated, Any
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.utilities.types import Image
-from mcp.types import TextContent, ToolAnnotations
+from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from line_desktop_mcp import attach, lookup
+from line_desktop_mcp import budget, lookup
 from line_desktop_mcp.archive import Archive
 from line_desktop_mcp.reader import LineReader
 from line_desktop_mcp.view import row_to_view, to_row, to_view
@@ -51,23 +51,34 @@ def register(mcp: FastMCP, reader: LineReader, archive: Archive) -> None:
             int,
             Field(ge=1, le=50, description="How many newest messages per chat."),
         ] = PER_CHAT,
-        include_images: Annotated[
-            bool,
-            Field(description="Attach the images in those messages (slower and larger)."),
-        ] = False,
-    ) -> list[Any]:
+        max_response_bytes: Annotated[
+            int | None,
+            Field(
+                ge=1,
+                description="Maximum serialized response frame in bytes; null removes the cap.",
+            ),
+        ] = budget.CONFIGURED_RESPONSE_BUDGET,
+    ) -> dict[str, Any]:
         """List chats with unread messages and the newest messages in each.
 
         One call instead of one `get_messages` per chat. Chats are ordered by
         their latest activity, and `chats_skipped` says how many unread chats
         did not fit in `chats_limit`. Every message read is archived, and
         nothing is marked as read on LINE: the counts stay until the chat is
-        opened on the phone.
+        opened on the phone. Image messages are returned as rows only; call
+        `get_image` with an image message id to view one image.
+
+        Every result fits the response budget. `max_response_bytes` defaults
+        to 1,000,000 bytes (or LINE_DESKTOP_MCP_MAX_RESPONSE_BYTES). When the
+        digest is too large, the oldest messages of the least recent chat are
+        dropped first, then that chat itself (`chats_skipped` grows); a single
+        remaining message has its text cut with a marker. `truncated: true`
+        says something was dropped, and `response_bytes` reports the frame
+        size. Pass `null` to remove the cap for one call.
 
         It costs one LINE request per chat, so the caps are low on purpose.
-        Images are downloaded only with `include_images=true`, because a digest
-        of ten chats can hold dozens. When LINE cannot be reached the archive
-        answers instead, and `stale` says so.
+        When LINE cannot be reached the archive answers instead, and `stale`
+        says so.
         """
         ready = reader.ensure_ready()
         directory, directory_stale = lookup.directory_with_state(reader, archive)
@@ -76,26 +87,42 @@ def register(mcp: FastMCP, reader: LineReader, archive: Archive) -> None:
         pending.sort(key=lambda chat: int(chat.get("last_ms") or 0), reverse=True)
         chosen = pending[:chats_limit]
 
-        entries: list[dict[str, Any]] = []
-        blocks: list[Any] = []
-        for chat in chosen:
-            entry, attached = _digest_chat(reader, archive, chat, per_chat, include_images)
-            entries.append(entry)
-            blocks.extend(Image(path=str(path)) for _message_id, path in attached)
+        entries = [_digest_chat(reader, archive, chat, per_chat) for chat in chosen]
+        truncated = False
 
-        payload = {
-            "ok": True,
-            "chats": entries,
-            "chats_returned": len(entries),
-            "chats_skipped": len(pending) - len(entries),
-            "unread_total": sum(int(chat.get("unread") or 0) for chat in pending),
-            "messages_returned": sum(entry["returned"] for entry in entries),
-            "source": _source(directory_stale, entries),
-            "stale": directory_stale,
-            "e2ee_ready": ready.e2ee_ready,
-        }
+        def build(response_bytes: int) -> dict[str, Any]:
+            return {
+                "ok": True,
+                "chats": entries,
+                "chats_returned": len(entries),
+                "chats_skipped": len(pending) - len(entries),
+                "unread_total": sum(int(chat.get("unread") or 0) for chat in pending),
+                "messages_returned": sum(entry["returned"] for entry in entries),
+                "source": _source(directory_stale, entries),
+                "stale": directory_stale,
+                "e2ee_ready": ready.e2ee_ready,
+                "truncated": truncated,
+                "response_bytes": response_bytes,
+                "max_response_bytes": max_response_bytes,
+            }
 
-        return [TextContent(type="text", text=json.dumps(payload, ensure_ascii=False)), *blocks]
+        payload = budget.finalize(build, budget.payload_frame_bytes)
+        if max_response_bytes is not None:
+            # Keep the newest message: drop the oldest of the least recent
+            # chat first, and the chat itself once it has no messages left.
+            while _message_count(entries) > 1 and (
+                budget.payload_frame_bytes(payload) > max_response_bytes
+            ):
+                _drop_oldest(entries)
+                truncated = True
+                payload = budget.finalize(build, budget.payload_frame_bytes)
+            if _message_count(entries) == 1 and (
+                budget.payload_frame_bytes(payload) > max_response_bytes
+            ):
+                payload = _truncate_newest(entries, build, max_response_bytes)
+            if budget.payload_frame_bytes(payload) > max_response_bytes:
+                raise budget.budget_too_small(max_response_bytes)
+        return payload
 
 
 def _digest_chat(
@@ -103,8 +130,7 @@ def _digest_chat(
     archive: Archive,
     chat: dict[str, Any],
     per_chat: int,
-    include_images: bool,
-) -> tuple[dict[str, Any], list[tuple[str, Any]]]:
+) -> dict[str, Any]:
     """Newest messages of one unread chat: LINE first, the archive if that fails."""
     chat_mid = str(chat.get("mid") or "")
     stale = False
@@ -128,33 +154,54 @@ def _digest_chat(
             [to_row(message, names, chat_mid, reader.decrypt) for message in raw]
         )
         views = [to_view(message, names, reader.decrypt) for message in raw]
-        payloads = {str(message.get("id")): message for message in raw}
     else:
         rows = archive.messages(chat_mid, per_chat)
         views = [row_to_view(row) for row in rows]
-        payloads = {str(row.get("id")): attach.raw_payload(row) for row in rows}
         stale = stale or bool(rows)
 
-    attached: list[tuple[str, Any]] = []
-    failed: list[str] = []
-    if include_images:
-        items = [
-            (str(view["id"]), payloads.get(str(view["id"])) or {})
-            for view in views
-            if view.get("kind") == "image"
-        ]
-        attached, failed, _skipped = attach.attach_images(reader, archive, chat_mid, items)
-
-    entry = {
+    return {
         "chat": {"mid": chat_mid, "name": chat.get("name"), "kind": chat.get("kind")},
         "unread": int(chat.get("unread") or 0),
         "messages": views,
         "returned": len(views),
         "stale": stale,
-        "images": [{"message_id": message_id, "path": str(path)} for message_id, path in attached],
-        "images_failed": failed,
     }
-    return entry, attached
+
+
+def _message_count(entries: list[dict[str, Any]]) -> int:
+    return sum(len(entry["messages"]) for entry in entries)
+
+
+def _drop_oldest(entries: list[dict[str, Any]]) -> None:
+    """Drop the oldest message of the least recent chat, or that chat itself."""
+    if not entries:
+        return
+    entry = entries[-1]
+    if entry["messages"]:
+        del entry["messages"][0]
+        entry["returned"] = len(entry["messages"])
+    if not entry["messages"]:
+        entries.pop()
+
+
+def _truncate_newest(
+    entries: list[dict[str, Any]],
+    build: Callable[[int], dict[str, Any]],
+    max_response_bytes: int,
+) -> dict[str, Any]:
+    """Cut the lone remaining message's text so the frame fits the budget."""
+    entry = next(entry for entry in reversed(entries) if entry["messages"])
+    newest = entry["messages"][-1]
+    original = newest.get("text") or ""
+    newest["text_truncated"] = True
+
+    def fits(candidate: str) -> bool:
+        newest["text"] = candidate
+        payload = budget.finalize(build, budget.payload_frame_bytes)
+        return budget.payload_frame_bytes(payload) <= max_response_bytes
+
+    budget.truncate_text_to_fit(original, fits)
+    return budget.finalize(build, budget.payload_frame_bytes)
 
 
 def _source(directory_stale: bool, entries: list[dict[str, Any]]) -> str:

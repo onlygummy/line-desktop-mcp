@@ -422,3 +422,23 @@ def test_a_words_snippet_centres_on_a_matched_term(store: Archive) -> None:
     assert "invoice" in hit["snippet"]
     assert hit["snippet"].startswith("…")
     assert hit["snippet"].endswith("…")
+
+
+def test_hits_are_dropped_to_fit_the_response_budget(store: Archive) -> None:
+    names = {"u1": "Soda"}
+    store.upsert_messages(
+        [to_row(_msg(f"m{i}", "invoice " + "x" * 400, ms=1_000 + i), names, "c1") for i in range(4)]
+    )
+    reader = FakeReader(chats=[FAMILY])
+    full = _call(reader, store, query="invoice")
+
+    budget_bytes = full["response_bytes"] - 400
+    result = _call(reader, store, query="invoice", max_response_bytes=budget_bytes)
+
+    assert result["truncated"] is True
+    assert result["max_response_bytes"] == budget_bytes
+    assert 0 < result["returned"] < 4
+    assert result["response_bytes"] <= budget_bytes
+    assert [hit["message"]["id"] for hit in result["hits"]] == [
+        f"m{3 - index}" for index in range(result["returned"])
+    ]

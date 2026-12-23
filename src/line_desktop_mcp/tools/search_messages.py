@@ -10,7 +10,7 @@ from fastmcp.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from line_desktop_mcp import lookup, when
+from line_desktop_mcp import budget, lookup, when
 from line_desktop_mcp.archive import Archive
 from line_desktop_mcp.history import harvest
 from line_desktop_mcp.reader import LineReader
@@ -82,6 +82,13 @@ def register(mcp: FastMCP, reader: LineReader, archive: Archive) -> None:
             "Read the newest page of `chats` and page older messages from LINE "
             "first (slower; requires chats).",
         ] = False,
+        max_response_bytes: Annotated[
+            int | None,
+            Field(
+                ge=1,
+                description="Maximum serialized response frame in bytes; null removes the cap.",
+            ),
+        ] = budget.CONFIGURED_RESPONSE_BUDGET,
     ) -> dict[str, Any]:
         """Search archived messages for text, or for a message kind.
 
@@ -113,6 +120,12 @@ def register(mcp: FastMCP, reader: LineReader, archive: Archive) -> None:
         order, so "invoice today" also finds "today's invoice". It helps Latin
         scripts only: Thai has no word separators, which makes the query one
         term either way.
+
+        Every result fits the response budget: `max_response_bytes` defaults
+        to 1,000,000 bytes (or LINE_DESKTOP_MCP_MAX_RESPONSE_BYTES). When the
+        hits exceed it, the last hits are dropped and `truncated` stays true;
+        `response_bytes` reports the frame size. Pass `null` to remove the cap
+        for one call.
         """
         reader.ensure_ready()
         text = query.strip() if query else None
@@ -159,7 +172,7 @@ def register(mcp: FastMCP, reader: LineReader, archive: Archive) -> None:
             newest_first=order != "oldest",
         )
         truncated = len(rows) > limit
-        rows = rows[:limit]
+        kept = rows[:limit]
         coverage = archive.coverage(
             chat_mids=chat_mids,
             after_ms=after_ms,
@@ -167,43 +180,57 @@ def register(mcp: FastMCP, reader: LineReader, archive: Archive) -> None:
             from_mid=from_mid,
             kinds=kinds,
         )
-        hits = [
-            {
-                "chat": {"mid": row.get("chat_mid"), "name": row.get("chat_name")},
-                "message": row_to_view(row),
-                "snippet": snippet(row.get("text"), text) if text else None,
-            }
-            for row in rows
-        ]
+        dropped = False
 
-        return {
-            "ok": True,
-            "query": query,
-            "scope": "archive+api" if sync else "archive",
-            "filters": {
-                "chats": chat_mids,
-                "kinds": kinds,
-                "after": after,
-                "before": before,
-                "from": sender,
-                "order": order,
-                "match": match,
-                "offset": offset,
-            },
-            "hits": hits,
-            "returned": len(hits),
-            "truncated": truncated,
-            "chats_hit": _chats_hit(rows),
-            "coverage": {
-                # Without a text query every in-scope message is a candidate,
-                # so `scanned` would read as zero and mean nothing.
-                "messages_scanned": coverage["scanned"] if text else coverage["in_scope"],
-                "messages_in_scope": coverage["in_scope"],
-                "messages_sealed": coverage["sealed"],
-                "chats_total": len(directory),
-            },
-            "api_pages": api_pages,
-        }
+        def build(response_bytes: int) -> dict[str, Any]:
+            hits = [
+                {
+                    "chat": {"mid": row.get("chat_mid"), "name": row.get("chat_name")},
+                    "message": row_to_view(row),
+                    "snippet": snippet(row.get("text"), text) if text else None,
+                }
+                for row in kept
+            ]
+            return {
+                "ok": True,
+                "query": query,
+                "scope": "archive+api" if sync else "archive",
+                "filters": {
+                    "chats": chat_mids,
+                    "kinds": kinds,
+                    "after": after,
+                    "before": before,
+                    "from": sender,
+                    "order": order,
+                    "match": match,
+                    "offset": offset,
+                },
+                "hits": hits,
+                "returned": len(hits),
+                "truncated": truncated or dropped,
+                "chats_hit": _chats_hit(kept),
+                "coverage": {
+                    # Without a text query every in-scope message is a candidate,
+                    # so `scanned` would read as zero and mean nothing.
+                    "messages_scanned": coverage["scanned"] if text else coverage["in_scope"],
+                    "messages_in_scope": coverage["in_scope"],
+                    "messages_sealed": coverage["sealed"],
+                    "chats_total": len(directory),
+                },
+                "api_pages": api_pages,
+                "response_bytes": response_bytes,
+                "max_response_bytes": max_response_bytes,
+            }
+
+        result = budget.finalize(build, budget.payload_frame_bytes)
+        if max_response_bytes is not None:
+            while kept and budget.payload_frame_bytes(result) > max_response_bytes:
+                kept.pop()  # drop the last hit first
+                dropped = True
+                result = budget.finalize(build, budget.payload_frame_bytes)
+            if budget.payload_frame_bytes(result) > max_response_bytes:
+                raise budget.budget_too_small(max_response_bytes)
+        return result
 
 
 def _chats_hit(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:

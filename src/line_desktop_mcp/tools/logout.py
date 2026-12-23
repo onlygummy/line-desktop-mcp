@@ -1,8 +1,8 @@
 """The `logout` tool: end this device's session and delete its credentials.
 
 Signing out is the one operation here that deletes something, so it lives in
-its own module and says so in its annotations. It never touches the archive or
-the media directory: ending access is not the same as erasing history.
+its own module and says so in its annotations. It never touches the archive:
+ending access is not the same as erasing history.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ LOGOUT_ANNOTATIONS = ToolAnnotations(
     open_world_hint=True,
 )
 
-_NEXT = "Call login to scan a new QR code. The archive and images were kept."
+_NEXT = "Call login to scan a new QR code. The archive was kept."
 
 
 def _remove_quietly(path: Path) -> None:
@@ -42,10 +42,14 @@ def run_logout(reader: LineReader) -> dict[str, Any]:
 
     The server copy can fail (offline, Node gone) and the local file is deleted
     anyway, because the token on disk is what protects the account. Nothing in
-    the archive or the media directory is removed.
+    the archive is removed.
     """
     path = session_path()
+    qr_file = path.parent / "qr.txt"
     if not path.exists():
+        # A fallback QR from an interrupted login is single-use and secret, so
+        # remove it even when there is no session file left to revoke.
+        _remove_quietly(qr_file)
         return {
             "ok": True,
             "already_logged_out": True,
@@ -69,7 +73,7 @@ def run_logout(reader: LineReader) -> dict[str, Any]:
         reader.shutdown()
         _remove_quietly(path)
         # A fallback QR from an earlier login is single-use and secret.
-        _remove_quietly(path.parent / "qr.txt")
+        _remove_quietly(qr_file)
     finally:
         SESSION_LOCK.release()
 
@@ -107,8 +111,8 @@ def register(mcp: FastMCP, reader: LineReader) -> None:
         matters. Your phone stays logged in: only this server's device is
         signed out, and the next `login` scans a fresh QR code.
 
-        The archive and the image backups are kept, so nothing that was already
-        read is lost. Every tool still needs a login before it can reach LINE
-        again, because the session file is what they run on.
+        The archive is kept, so nothing that was already read is lost. Every
+        tool still needs a login before it can reach LINE again, because the
+        session file is what they run on.
         """
         return run_logout(reader)

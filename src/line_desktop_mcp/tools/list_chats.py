@@ -8,7 +8,7 @@ from fastmcp import FastMCP
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from line_desktop_mcp import lookup
+from line_desktop_mcp import budget, lookup
 from line_desktop_mcp.archive import Archive
 from line_desktop_mcp.reader import LineReader
 
@@ -30,6 +30,13 @@ def register(mcp: FastMCP, reader: LineReader, archive: Archive) -> None:
         unread_only: Annotated[bool, "Only chats that have unread messages."] = False,
         query: Annotated[str | None, "Case-insensitive substring filter on the chat name."] = None,
         limit: Annotated[int, Field(ge=1, le=100)] = 30,
+        max_response_bytes: Annotated[
+            int | None,
+            Field(
+                ge=1,
+                description="Maximum serialized response frame in bytes; null removes the cap.",
+            ),
+        ] = budget.CONFIGURED_RESPONSE_BUDGET,
     ) -> dict[str, Any]:
         """List your LINE chats with name, kind, unread count and last preview.
 
@@ -39,7 +46,15 @@ def register(mcp: FastMCP, reader: LineReader, archive: Archive) -> None:
         archived locally, so it still answers when LINE cannot be reached
         (`stale: true` says the data came from the archive). `total` counts the
         chats after filtering and before the limit; `truncated` is true when
-        more chats exist than `limit` returned.
+        more chats exist than `limit` returned. Each chat has `active`; a
+        dormant chat (`active: false`, quiet outside LINE's active window) is
+        listed, but LINE returns no message content for it.
+
+        Every result fits the response budget: `max_response_bytes` defaults
+        to 1,000,000 bytes (or LINE_DESKTOP_MCP_MAX_RESPONSE_BYTES). Chats are
+        dropped from the end when the JSON would exceed it, `truncated` stays
+        true, and `response_bytes` reports the frame size. Pass `null` to
+        remove the cap for one call.
         """
         reader.ensure_ready()
 
@@ -53,15 +68,30 @@ def register(mcp: FastMCP, reader: LineReader, archive: Archive) -> None:
 
         shown = chats[:limit]
         total = len(chats)
-        return {
-            "ok": True,
-            "chats": shown,
-            "returned": len(shown),
-            "total": total,
-            "truncated": total > len(shown),
-            "unread_total": sum(int(chat.get("unread") or 0) for chat in chats),
-            "stale": stale,
-        }
+        dropped = False
+
+        def build(response_bytes: int) -> dict[str, Any]:
+            return {
+                "ok": True,
+                "chats": shown,
+                "returned": len(shown),
+                "total": total,
+                "truncated": total > len(shown) or dropped,
+                "unread_total": sum(int(chat.get("unread") or 0) for chat in chats),
+                "stale": stale,
+                "response_bytes": response_bytes,
+                "max_response_bytes": max_response_bytes,
+            }
+
+        result = budget.finalize(build, budget.payload_frame_bytes)
+        if max_response_bytes is not None:
+            while shown and budget.payload_frame_bytes(result) > max_response_bytes:
+                shown.pop()
+                dropped = True
+                result = budget.finalize(build, budget.payload_frame_bytes)
+            if budget.payload_frame_bytes(result) > max_response_bytes:
+                raise budget.budget_too_small(max_response_bytes)
+        return result
 
 
 def _filter(

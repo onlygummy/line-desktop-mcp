@@ -13,7 +13,6 @@ from pathlib import Path
 HOME_ENV = "LINE_DESKTOP_MCP_HOME"
 SESSION_ENV = "LINE_DESKTOP_MCP_SESSION"
 DB_ENV = "LINE_DESKTOP_MCP_DB"
-MEDIA_ENV = "LINE_DESKTOP_MCP_MEDIA"
 
 
 def _override(name: str) -> Path | None:
@@ -22,7 +21,7 @@ def _override(name: str) -> Path | None:
 
 
 def home_dir() -> Path:
-    """Directory holding the session, the archive database and the media backup."""
+    """Directory holding the session and the archive database."""
     override = _override(HOME_ENV)
     if override is not None:
         return override
@@ -40,11 +39,6 @@ def session_path() -> Path:
 def archive_path() -> Path:
     """SQLite database holding every message this server has read."""
     return _override(DB_ENV) or home_dir() / "archive.db"
-
-
-def media_dir() -> Path:
-    """Backup of downloaded media, one directory per chat."""
-    return _override(MEDIA_ENV) or home_dir() / "media"
 
 
 def harden_dir(path: Path) -> None:

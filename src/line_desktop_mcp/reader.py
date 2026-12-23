@@ -38,6 +38,9 @@ CACHE_TTL_SEC = 300.0
 #: Mids per `getContacts` request; the gateway rejects longer batches.
 CONTACT_BATCH = 100
 
+#: Message boxes per `getMessageBoxes` page while listing every chat.
+CHAT_PAGE_LIMIT = 100
+
 
 @dataclass(frozen=True)
 class Ready:
@@ -251,7 +254,16 @@ class LineReader:
             self._names_at = time.monotonic()
 
     def directory(self, *, refresh: bool = False) -> list[dict[str, Any]]:
-        """Chats with name, kind, unread count and a one-line preview."""
+        """Every chat, active or dormant, with a preview and an `active` flag.
+
+        `getMessageBoxes` returns one page at a time and marks whether more
+        follow; the next page is asked for with the last chat of this page as
+        `min_chat_id`. `active_only=False` includes chats that are hidden or
+        have gone quiet so old rooms stay reachable by name and mid; a chat is
+        `active` only when LINE's `activeOnly=true` listing also returns it.
+        LINE serves no message content for dormant chats. A cursor that
+        repeats, an empty page, or `hasNext=false` ends the walk.
+        """
         with self._lock:
             if (
                 not refresh
@@ -260,18 +272,10 @@ class LineReader:
             ):
                 return [dict(chat) for chat in self._directory]
 
-        boxes = self._call(
-            lambda api: api.get_message_boxes(
-                limit=100,
-                active_only=True,
-                unread_only=False,
-                with_unread_count=True,
-                last_messages_per_box=1,
-            )
-        )
-        entries = boxes.get("messageBoxes") if isinstance(boxes, dict) else None
-        entries = entries if isinstance(entries, list) else []
-
+        entries = self._message_boxes(active_only=False)
+        active_ids = {
+            str(box.get("id")) for box in self._message_boxes(active_only=True) if box.get("id")
+        }
         mids = [str(box.get("id")) for box in entries if box.get("id")]
         chats = self._chats_by_mid(mids)
         me = str(self.profile().get("mid") or "")
@@ -297,6 +301,7 @@ class LineReader:
                     "mid": mid,
                     "name": name or f"Chat {mid[:6]}",
                     "kind": _chat_kind(chat.get("type"), mid),
+                    "active": mid in active_ids,
                     "unread": int(box.get("unreadCount") or 0),
                     "last_ms": _message_ms(last) or None,
                     "last_preview": self._preview(last, names),
@@ -347,10 +352,55 @@ class LineReader:
         try:
             return self._call(lambda api: api.obs.download_object(service, sid, oid))
         except ToolError:
-            # One unreadable image must not fail the whole listing.
+            # One unreadable image must not fail the call.
             return None
 
     # -- helpers ------------------------------------------------------------
+    def _message_boxes(self, *, active_only: bool) -> list[dict[str, Any]]:
+        """Walk every `getMessageBoxes` page for active or for all chats."""
+        boxes: list[dict[str, Any]] = []
+        seen_boxes: set[str] = set()
+        seen_cursors: set[str] = set()
+        min_chat_id: str | None = None
+        while True:
+            page = self._message_box_page(min_chat_id, active_only)
+            entries = page.get("messageBoxes") if isinstance(page, dict) else None
+            entries = entries if isinstance(entries, list) else []
+            for box in entries:
+                if not isinstance(box, Mapping):
+                    continue
+                mid = str(box.get("id") or "")
+                if mid and mid not in seen_boxes:
+                    seen_boxes.add(mid)
+                    boxes.append(dict(box))
+            if not entries:
+                break
+            has_next = page.get("hasNext") if isinstance(page, dict) else None
+            if has_next is False:
+                break
+            last = entries[-1]
+            cursor = str(last.get("id") or "") if isinstance(last, Mapping) else ""
+            if not cursor or cursor in seen_cursors:
+                break
+            seen_cursors.add(cursor)
+            min_chat_id = cursor
+            if has_next is None and len(entries) < CHAT_PAGE_LIMIT:
+                break
+        return boxes
+
+    def _message_box_page(self, min_chat_id: str | None, active_only: bool) -> Any:
+        """One `getMessageBoxes` page, capped at the chat page limit."""
+        return self._call(
+            lambda api: api.get_message_boxes(
+                min_chat_id=min_chat_id,
+                active_only=active_only,
+                unread_only=False,
+                limit=CHAT_PAGE_LIMIT,
+                with_unread_count=True,
+                last_messages_per_box=1,
+            )
+        )
+
     def _chats_by_mid(self, mids: list[str]) -> dict[str, dict[str, Any]]:
         if not mids:
             return {}

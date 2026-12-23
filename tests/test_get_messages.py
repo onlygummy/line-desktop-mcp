@@ -1,20 +1,19 @@
-"""`get_messages`: hybrid fetch, archiving, image backup, resolution errors."""
+"""`get_messages`: hybrid fetch, archiving, response budget, resolution errors."""
 
 from __future__ import annotations
 
-import json
 from datetime import datetime
 from pathlib import Path
 
 import pytest
 from fastmcp.exceptions import ToolError
 
+from line_desktop_mcp import budget
 from line_desktop_mcp.archive import Archive
 from line_desktop_mcp.tools import get_messages as tool
 from line_desktop_mcp.view import to_row
 from stubs import FakeReader, StubMCP
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
 FAMILY = {"mid": "c1", "name": "Family", "kind": "group", "unread": 1, "last_ms": 3_000}
 
 
@@ -31,8 +30,7 @@ def msg(message_id: str, text: str = "hi", ms: int = 1_000, ct: int = 0, **extra
 
 
 @pytest.fixture()
-def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Archive:
-    monkeypatch.setenv("LINE_DESKTOP_MCP_MEDIA", str(tmp_path / "media"))
+def store(tmp_path: Path) -> Archive:
     archive = Archive(tmp_path / "archive.db")
     yield archive
     archive.close()
@@ -44,10 +42,6 @@ def _call(reader: FakeReader, archive: Archive, chat: str = "Family", limit: int
     return mcp.tools["get_messages"](chat=chat, limit=limit, **extra)
 
 
-def _payload(blocks) -> dict:
-    return json.loads(blocks[0].text)
-
-
 def _at(year: int, month: int, day: int, hour: int = 12) -> int:
     return int(datetime(year, month, day, hour).timestamp() * 1000)
 
@@ -55,11 +49,11 @@ def _at(year: int, month: int, day: int, hour: int = 12) -> int:
 def test_returns_messages_oldest_first(store: Archive) -> None:
     reader = FakeReader(chats=[FAMILY], recent=[msg("m2", ms=2_000), msg("m1", ms=1_000)])
 
-    payload = _payload(_call(reader, store, limit=10))
+    result = _call(reader, store, limit=10)
 
-    assert [message["id"] for message in payload["messages"]] == ["m1", "m2"]
-    assert payload["source"] == "api"
-    assert payload["partial"] is False
+    assert [message["id"] for message in result["messages"]] == ["m1", "m2"]
+    assert result["source"] == "api"
+    assert result["partial"] is False
 
 
 def test_preflight_runs_before_anything_else(store: Archive) -> None:
@@ -82,10 +76,10 @@ def test_older_messages_come_from_the_archive_first(store: Archive) -> None:
     store.upsert_messages([to_row(msg("m0", ms=500), {"u1": "Soda"}, "c1")])
     reader = FakeReader(chats=[FAMILY], recent=[msg("m1", ms=1_000)])
 
-    payload = _payload(_call(reader, store, limit=2))
+    result = _call(reader, store, limit=2)
 
-    assert [message["id"] for message in payload["messages"]] == ["m0", "m1"]
-    assert payload["source"] == "mixed"
+    assert [message["id"] for message in result["messages"]] == ["m0", "m1"]
+    assert result["source"] == "mixed"
     assert ("previous", "m1") not in reader.calls
 
 
@@ -96,9 +90,9 @@ def test_pages_backwards_when_the_archive_is_short(store: Archive) -> None:
         previous={"m1": [msg("m0", ms=500)]},
     )
 
-    payload = _payload(_call(reader, store, limit=2))
+    result = _call(reader, store, limit=2)
 
-    assert [message["id"] for message in payload["messages"]] == ["m0", "m1"]
+    assert [message["id"] for message in result["messages"]] == ["m0", "m1"]
     assert ("previous", "m1") in reader.calls
 
 
@@ -109,9 +103,9 @@ def test_sender_names_are_resolved_before_rendering(store: Archive) -> None:
         names={"u1": "Soda"},
     )
 
-    payload = _payload(_call(reader, store, limit=5))
+    result = _call(reader, store, limit=5)
 
-    assert payload["messages"][0]["from"] == "Soda"
+    assert result["messages"][0]["from"] == "Soda"
     assert ("resolve_names", 1) in reader.calls
 
 
@@ -119,19 +113,19 @@ def test_a_full_page_from_line_is_not_labelled_mixed(store: Archive) -> None:
     store.upsert_messages([to_row(msg("m0", ms=500), {"u1": "Soda"}, "c1")])
     reader = FakeReader(chats=[FAMILY], recent=[msg("m2", ms=2_000), msg("m1", ms=1_000)])
 
-    payload = _payload(_call(reader, store, limit=2))
+    result = _call(reader, store, limit=2)
 
-    assert [message["id"] for message in payload["messages"]] == ["m1", "m2"]
-    assert payload["source"] == "api"
+    assert [message["id"] for message in result["messages"]] == ["m1", "m2"]
+    assert result["source"] == "api"
 
 
 def test_a_short_chat_is_not_partial(store: Archive) -> None:
     reader = FakeReader(chats=[FAMILY], recent=[msg("m1")])
 
-    payload = _payload(_call(reader, store, limit=5))
+    result = _call(reader, store, limit=5)
 
-    assert payload["returned"] == 1
-    assert payload["partial"] is False
+    assert result["returned"] == 1
+    assert result["partial"] is False
 
 
 def test_an_ambiguous_chat_lists_the_candidates(store: Archive) -> None:
@@ -154,125 +148,84 @@ def test_serves_the_archive_when_line_is_unreachable(store: Archive) -> None:
     store.upsert_messages([to_row(msg("m1"), {"u1": "Soda"}, "c1")])
     reader = FakeReader(chats=[FAMILY], recent=ToolError("LINE request failed: offline"))
 
-    payload = _payload(_call(reader, store, limit=5))
+    result = _call(reader, store, limit=5)
 
-    assert payload["stale"] is True
-    assert payload["source"] == "db"
-    assert [message["id"] for message in payload["messages"]] == ["m1"]
+    assert result["stale"] is True
+    assert result["source"] == "db"
+    assert [message["id"] for message in result["messages"]] == ["m1"]
 
 
-def test_images_are_saved_and_attached(store: Archive) -> None:
+def test_image_rows_come_back_without_an_attachment(store: Archive) -> None:
     image = msg("m1", text="", ct=1, contentMetadata={"FILE_SIZE": "9"})
-    reader = FakeReader(chats=[FAMILY], recent=[image], download=lambda _message: PNG)
+    reader = FakeReader(chats=[FAMILY], recent=[image], download=lambda _message: b"unused")
 
-    blocks = _call(reader, store, limit=10)
+    result = _call(reader, store, limit=10)
 
-    payload = _payload(blocks)
-    saved = Path(payload["images"][0]["path"])
-
-    assert len(blocks) == 2  # JSON plus one image
-    assert blocks[1].__class__.__name__ == "Image"
-    assert saved.exists()
-    assert store.media_for(["m1"])["m1"]["ext"] == "png"
-    assert payload["images_skipped"] == []
-
-
-def test_images_can_be_omitted(store: Archive) -> None:
-    image = msg("m1", text="", ct=1)
-    reader = FakeReader(chats=[FAMILY], recent=[image], download=lambda _message: PNG)
-
-    blocks = _call(reader, store, limit=10, include_images=False)
-
-    payload = _payload(blocks)
-
-    assert payload["images"] == []
-    assert payload["images_failed"] == []
-    assert payload["images_skipped"] == ["m1"]
-    assert payload["messages"][0]["kind"] == "image"
-    assert len(blocks) == 1
+    assert result["messages"][0]["kind"] == "image"
+    assert result["messages"][0]["summary"] == "sent an image"
+    assert "images" not in result
     assert reader.downloaded == []
+    assert not list(store.path.parent.glob("*.png"))
 
 
-def test_max_images_caps_the_attachments(store: Archive) -> None:
-    images = [msg("m1", text="", ct=1, ms=1_000), msg("m2", text="", ct=1, ms=2_000)]
-    reader = FakeReader(chats=[FAMILY], recent=images, download=lambda _message: PNG)
+def test_the_result_reports_its_serialized_size(store: Archive) -> None:
+    reader = FakeReader(chats=[FAMILY], recent=[msg("m1")])
 
-    blocks = _call(reader, store, limit=10, max_images=1)
+    result = _call(reader, store, limit=10)
 
-    payload = _payload(blocks)
-
-    assert [image["message_id"] for image in payload["images"]] == ["m1"]
-    assert payload["images_skipped"] == ["m2"]
-    assert reader.downloaded == ["m1"]
-    assert len(blocks) == 2
+    assert result["max_response_bytes"] == budget.CONFIGURED_RESPONSE_BUDGET
+    assert 0 < result["response_bytes"] <= budget.CONFIGURED_RESPONSE_BUDGET
+    assert result["truncated"] is False
 
 
-def test_the_default_max_images_is_twenty(store: Archive) -> None:
-    images = [msg(f"m{index}", text="", ct=1, ms=1_000 + index) for index in range(21)]
-    reader = FakeReader(chats=[FAMILY], recent=images, download=lambda _message: PNG)
+def test_old_messages_are_dropped_to_fit_the_budget(store: Archive) -> None:
+    recent = [msg(f"m{index}", text="x" * 500, ms=1_000 + index) for index in range(5)]
+    reader = FakeReader(chats=[FAMILY], recent=recent)
+    full = _call(reader, store, limit=5)
 
-    blocks = _call(reader, store, limit=30)
+    budget_bytes = full["response_bytes"] - 300
+    result = _call(reader, store, limit=5, max_response_bytes=budget_bytes)
 
-    payload = _payload(blocks)
-
-    assert len(payload["images"]) == 20
-    assert payload["images_skipped"] == ["m20"]
-    assert reader.downloaded == [f"m{index}" for index in range(20)]
-    assert len(blocks) == 21
-
-
-def test_max_image_bytes_skips_a_large_image(store: Archive) -> None:
-    image = msg("m1", text="", ct=1)
-    reader = FakeReader(chats=[FAMILY], recent=[image], download=lambda _message: PNG)
-
-    blocks = _call(reader, store, limit=10, max_image_bytes=8)
-
-    payload = _payload(blocks)
-
-    assert payload["images"] == []
-    assert payload["images_skipped"] == ["m1"]
-    assert payload["images_failed"] == []
-    assert len(blocks) == 1
-    # The bytes are still archived so a later call can use them without a fetch.
-    assert store.media_for(["m1"])["m1"]["ext"] == "png"
+    assert result["truncated"] is True
+    assert 1 <= result["returned"] < 5
+    assert [message["id"] for message in result["messages"]] == [
+        f"m{index}" for index in range(5 - result["returned"], 5)
+    ]
+    assert result["response_bytes"] <= budget_bytes
 
 
-def test_a_failed_download_is_reported_not_fatal(store: Archive) -> None:
-    image = msg("m1", text="", ct=1)
-    reader = FakeReader(chats=[FAMILY], recent=[image], download=lambda _message: None)
+def test_a_lone_oversized_message_has_its_text_truncated(store: Archive) -> None:
+    small = _call(FakeReader(chats=[FAMILY], recent=[msg("m1", text="tiny")]), store, limit=1)
+    reader = FakeReader(chats=[FAMILY], recent=[msg("m1", text="a" * 3_000)])
+    budget_bytes = small["response_bytes"] + 200
 
-    blocks = _call(reader, store, limit=10)
+    result = _call(reader, store, limit=1, max_response_bytes=budget_bytes)
 
-    payload = _payload(blocks)
-
-    assert payload["images"] == []
-    assert payload["images_failed"] == ["m1"]
-    assert len(blocks) == 1
-
-
-def test_an_already_archived_image_is_served_from_disk(store: Archive) -> None:
-    image = msg("m1", text="", ct=1)
-    reader = FakeReader(chats=[FAMILY], recent=[image], download=lambda _message: PNG)
-    _call(reader, store, limit=10)
-
-    reader.downloaded.clear()
-    blocks = _call(reader, store, limit=10)
-
-    assert reader.downloaded == []  # nothing fetched twice
-    assert len(blocks) == 2
+    message = result["messages"][0]
+    assert result["returned"] == 1
+    assert message["text_truncated"] is True
+    assert message["text"].endswith("…")
+    assert len(message["text"]) < 3_000
+    assert result["response_bytes"] <= budget_bytes
 
 
-def test_non_image_media_stays_text_only(store: Archive) -> None:
-    document = msg("m1", text="", ct=14, contentMetadata={"FILE_NAME": "a.pdf"})
-    reader = FakeReader(chats=[FAMILY], recent=[document], download=lambda _message: b"%PDF")
+def test_a_budget_too_small_for_the_skeleton_is_refused(store: Archive) -> None:
+    reader = FakeReader(chats=[FAMILY], recent=[msg("m1")])
 
-    blocks = _call(reader, store, limit=10)
+    with pytest.raises(ToolError, match="too small"):
+        _call(reader, store, limit=10, max_response_bytes=10)
 
-    payload = _payload(blocks)
 
-    assert len(blocks) == 1
-    assert payload["messages"][0]["kind"] == "file"
-    assert payload["images"] == []
+def test_null_removes_the_budget_cap(store: Archive) -> None:
+    recent = [msg(f"m{index}", text="x" * 500, ms=1_000 + index) for index in range(3)]
+    reader = FakeReader(chats=[FAMILY], recent=recent)
+
+    result = _call(reader, store, limit=3, max_response_bytes=None)
+
+    assert result["max_response_bytes"] is None
+    assert result["returned"] == 3
+    assert result["truncated"] is False
+    assert result["response_bytes"] > 0
 
 
 def test_a_window_the_archive_covers_never_asks_line(store: Archive) -> None:
@@ -285,12 +238,12 @@ def test_a_window_the_archive_covers_never_asks_line(store: Archive) -> None:
     )
     reader = FakeReader(chats=[FAMILY], recent=[msg("m9", ms=_at(2026, 11, 1))])
 
-    payload = _payload(_call(reader, store, limit=2, after="2026-10-01", before="2026-10-31"))
+    result = _call(reader, store, limit=2, after="2026-10-01", before="2026-10-31")
 
-    assert payload["source"] == "db"
-    assert [message["id"] for message in payload["messages"]] == ["m1", "m2"]
+    assert result["source"] == "db"
+    assert [message["id"] for message in result["messages"]] == ["m1", "m2"]
     assert ("recent", "c1", 50) not in reader.calls
-    assert payload["window"] == {"after": "2026-10-01", "before": "2026-10-31"}
+    assert result["window"] == {"after": "2026-10-01", "before": "2026-10-31"}
 
 
 def test_a_window_fills_the_rest_from_line(store: Archive) -> None:
@@ -300,20 +253,20 @@ def test_a_window_fills_the_rest_from_line(store: Archive) -> None:
         recent=[msg("m2", ms=_at(2026, 10, 6)), msg("m3", ms=_at(2026, 10, 7))],
     )
 
-    payload = _payload(_call(reader, store, limit=3, after="2026-10-01", before="2026-10-31"))
+    result = _call(reader, store, limit=3, after="2026-10-01", before="2026-10-31")
 
-    assert payload["source"] == "mixed"
-    assert [message["id"] for message in payload["messages"]] == ["m1", "m2", "m3"]
+    assert result["source"] == "mixed"
+    assert [message["id"] for message in result["messages"]] == ["m1", "m2", "m3"]
 
 
 def test_a_window_stops_at_its_older_edge(store: Archive) -> None:
     reader = FakeReader(chats=[FAMILY], recent=[msg("m1", ms=_at(2026, 9, 1))])
 
-    payload = _payload(_call(reader, store, limit=5, after="2026-10-01"))
+    result = _call(reader, store, limit=5, after="2026-10-01")
 
-    assert payload["returned"] == 0
-    assert payload["partial"] is False
-    assert payload["stale"] is False
+    assert result["returned"] == 0
+    assert result["partial"] is False
+    assert result["stale"] is False
 
 
 def test_a_window_reports_partial_when_the_budget_runs_out(store: Archive) -> None:
@@ -324,10 +277,10 @@ def test_a_window_reports_partial_when_the_budget_runs_out(store: Archive) -> No
         previous={f"m{i}": [msg(f"m{i - 1}", ms=stamps[f"m{i - 1}"])] for i in range(6, 11)},
     )
 
-    payload = _payload(_call(reader, store, limit=10, after="2026-10-01", before="2026-11-01"))
+    result = _call(reader, store, limit=10, after="2026-10-01", before="2026-11-01")
 
-    assert payload["returned"] == 6
-    assert payload["partial"] is True
+    assert result["returned"] == 6
+    assert result["partial"] is True
 
 
 def test_an_empty_window_is_rejected(store: Archive) -> None:
@@ -341,11 +294,11 @@ def test_a_window_works_offline(store: Archive) -> None:
     store.upsert_messages([to_row(msg("m1", ms=_at(2026, 10, 5)), {"u1": "Soda"}, "c1")])
     reader = FakeReader(chats=[FAMILY], recent=ToolError("LINE request failed: offline"))
 
-    payload = _payload(_call(reader, store, limit=5, after="2026-10-01"))
+    result = _call(reader, store, limit=5, after="2026-10-01")
 
-    assert payload["stale"] is True
-    assert payload["source"] == "db"
-    assert [message["id"] for message in payload["messages"]] == ["m1"]
+    assert result["stale"] is True
+    assert result["source"] == "db"
+    assert [message["id"] for message in result["messages"]] == ["m1"]
 
 
 def test_around_returns_context_on_both_sides(store: Archive) -> None:
@@ -353,11 +306,11 @@ def test_around_returns_context_on_both_sides(store: Archive) -> None:
     store.upsert_messages([to_row(msg(f"m{i}", ms=i * 1_000), names, "c1") for i in range(1, 6)])
     reader = FakeReader(chats=[FAMILY])
 
-    payload = _payload(_call(reader, store, around="m3", context=1))
+    result = _call(reader, store, around="m3", context=1)
 
-    assert payload["source"] == "db"
-    assert payload["around"] == "m3"
-    assert [message["id"] for message in payload["messages"]] == ["m2", "m3", "m4"]
+    assert result["source"] == "db"
+    assert result["around"] == "m3"
+    assert [message["id"] for message in result["messages"]] == ["m2", "m3", "m4"]
     assert not any(isinstance(call, tuple) and call[0] == "recent" for call in reader.calls)
 
 
@@ -365,9 +318,9 @@ def test_around_near_the_start_shows_what_exists(store: Archive) -> None:
     names = {"u1": "Soda"}
     store.upsert_messages([to_row(msg(f"m{i}", ms=i * 1_000), names, "c1") for i in range(1, 4)])
 
-    payload = _payload(_call(FakeReader(chats=[FAMILY]), store, around="m2", context=5))
+    result = _call(FakeReader(chats=[FAMILY]), store, around="m2", context=5)
 
-    assert [message["id"] for message in payload["messages"]] == ["m1", "m2", "m3"]
+    assert [message["id"] for message in result["messages"]] == ["m1", "m2", "m3"]
 
 
 def test_around_requires_an_archived_message(store: Archive) -> None:
@@ -404,17 +357,52 @@ def test_around_survives_a_failed_name_lookup(store: Archive) -> None:
     store.upsert_messages([to_row(msg(f"m{i}", ms=i * 1_000), names, "c1") for i in range(1, 4)])
     reader = FakeReader(chats=[FAMILY], names_error=ToolError("LINE request failed: offline"))
 
-    payload = _payload(_call(reader, store, around="m2", context=1))
+    result = _call(reader, store, around="m2", context=1)
 
-    assert [message["id"] for message in payload["messages"]] == ["m1", "m2", "m3"]
-    assert payload["messages"][0]["from"] == "Soda"  # the archived row still names it
+    assert [message["id"] for message in result["messages"]] == ["m1", "m2", "m3"]
+    assert result["messages"][0]["from"] == "Soda"  # the archived row still names it
 
 
 def test_an_archive_window_survives_a_failed_name_lookup(store: Archive) -> None:
     store.upsert_messages([to_row(msg("m1", ms=_at(2026, 10, 5)), {"u1": "Soda"}, "c1")])
     reader = FakeReader(chats=[FAMILY], names_error=ToolError("LINE request failed: offline"))
 
-    payload = _payload(_call(reader, store, limit=1, after="2026-10-01", before="2026-10-31"))
+    result = _call(reader, store, limit=1, after="2026-10-01", before="2026-10-31")
 
-    assert payload["source"] == "db"
-    assert payload["returned"] == 1
+    assert result["source"] == "db"
+    assert result["returned"] == 1
+
+
+def test_a_dormant_chat_explains_why_no_messages_arrive(store: Archive) -> None:
+    dormant = {**FAMILY, "active": False}
+    reader = FakeReader(chats=[dormant], recent=[])
+
+    result = _call(reader, store, limit=10)
+
+    assert result["returned"] == 0
+    assert result["dormant"] is True
+    assert "dormant" in result["note"]
+    assert result["stale"] is False
+
+
+def test_an_active_chat_is_not_marked_dormant(store: Archive) -> None:
+    active = {**FAMILY, "active": True}
+    reader = FakeReader(chats=[active], recent=[msg("m1")])
+
+    result = _call(reader, store, limit=10)
+
+    assert result["dormant"] is False
+    assert "note" not in result
+
+
+def test_a_dormant_chat_still_returns_archived_rows(store: Archive) -> None:
+    store.upsert_messages([to_row(msg("m1"), {"u1": "Soda"}, "c1")])
+    dormant = {**FAMILY, "active": False}
+    reader = FakeReader(chats=[dormant], recent=[])
+
+    result = _call(reader, store, limit=10)
+
+    assert [message["id"] for message in result["messages"]] == ["m1"]
+    assert result["source"] == "mixed"
+    assert result["stale"] is False
+    assert result["dormant"] is True

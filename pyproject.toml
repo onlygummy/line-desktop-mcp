@@ -1,6 +1,6 @@
 [project]
 name = "line-desktop-mcp"
-version = "4.0.1"
+version = "5.0.0"
 description = "Read-only MCP server for LINE, built on the OkLine protocol SDK"
 readme = "README.md"
 authors = [
