@@ -1,4 +1,4 @@
-"""The SQLite archive: upserts, ordering, chat metadata, media bookkeeping."""
+"""The SQLite archive: upserts, ordering, chat metadata, message lookup."""
 
 from __future__ import annotations
 
@@ -10,13 +10,11 @@ from pathlib import Path
 import pytest
 
 from line_desktop_mcp import archive as archive_module
-from line_desktop_mcp import paths
 from line_desktop_mcp.archive import SCHEMA_VERSION, Archive
 
 
 @pytest.fixture()
-def archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Archive:
-    monkeypatch.setenv("LINE_DESKTOP_MCP_MEDIA", str(tmp_path / "media"))
+def archive(tmp_path: Path) -> Archive:
     store = Archive(tmp_path / "archive.db")
     yield store
     store.close()
@@ -162,16 +160,37 @@ def test_the_chat_upsert_writes_only_what_changed(
     assert changed["updated_ms"] == 300_000
 
 
-def test_media_is_stored_inside_the_media_directory(archive: Archive, tmp_path: Path) -> None:
-    path = archive.media_path("../../etc", "../m1", "png")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(b"data")
+def test_message_by_id_finds_a_row_without_a_chat(archive: Archive) -> None:
+    archive.upsert_messages([_row(id="m7", chat_mid="c9", text="hello")])
 
-    assert paths.media_dir().resolve() in path.resolve().parents
+    row = archive.message_by_id("m7")
 
-    record = archive.record_media("m1", "c1", path, b"data", "png")
-    assert record["rel_path"].endswith("m1.png")
-    assert archive.media_for(["m1"])["m1"]["bytes"] == 4
+    assert row is not None
+    assert row["chat_mid"] == "c9"
+    assert row["raw_json"] == '{"id": "m1"}'
+    assert archive.message_by_id("missing") is None
+
+
+def test_a_new_archive_has_no_media_table(archive: Archive) -> None:
+    tables = archive._connection().execute("SELECT name FROM sqlite_master WHERE type='table'")
+
+    assert "media" not in {row[0] for row in tables.fetchall()}
+
+
+def test_an_existing_media_table_is_left_untouched(tmp_path: Path) -> None:
+    path = tmp_path / "archive.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE media (message_id TEXT PRIMARY KEY, bytes INTEGER)")
+    conn.execute("INSERT INTO media VALUES ('m1', 3)")
+    conn.commit()
+    conn.close()
+    store = Archive(path)
+    try:
+        store.upsert_messages([_row()])
+        row = store._connection().execute("SELECT message_id, bytes FROM media").fetchone()
+        assert tuple(row) == ("m1", 3)
+    finally:
+        store.close()
 
 
 def test_senders_are_grouped_with_the_latest_name(archive: Archive) -> None:
@@ -192,10 +211,6 @@ def test_senders_are_grouped_with_the_latest_name(archive: Archive) -> None:
         ("u1", "Soda"),
     ]
     assert names["u2"] == "Mint"
-
-
-def test_media_lookup_with_no_ids_returns_nothing(archive: Archive) -> None:
-    assert archive.media_for([]) == {}
 
 
 def test_archive_creates_its_parent_directory(tmp_path: Path) -> None:

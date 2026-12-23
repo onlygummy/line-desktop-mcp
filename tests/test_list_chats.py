@@ -118,3 +118,19 @@ def test_refreshes_once_when_the_query_misses_the_cache(archive: Archive) -> Non
     _call(reader, archive, query="nothing-matches")
 
     assert ("directory", True) in reader.calls
+
+
+def test_chats_are_dropped_to_fit_the_response_budget(archive: Archive) -> None:
+    reader = FakeReader(chats=CHATS)
+    full = _call(reader, archive)
+    one = _call(reader, archive, limit=1)
+    budget_bytes = full["response_bytes"] - (full["response_bytes"] - one["response_bytes"]) // 2
+
+    result = _call(reader, archive, max_response_bytes=budget_bytes)
+
+    assert result["truncated"] is True
+    assert result["max_response_bytes"] == budget_bytes
+    assert result["returned"] == 1
+    assert [chat["mid"] for chat in result["chats"]] == ["c1"]
+    assert result["response_bytes"] <= budget_bytes
+    assert result["total"] == 2

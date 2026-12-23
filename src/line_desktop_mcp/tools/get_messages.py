@@ -1,4 +1,4 @@
-"""The `get_messages` tool: read one chat, archive it, hand images to the model.
+"""The `get_messages` tool: read one chat and archive its messages.
 
 The flow is deliberately hybrid:
 
@@ -6,23 +6,21 @@ The flow is deliberately hybrid:
 2. older messages are filled from the local archive first (cheap, offline-safe);
 3. only when the archive is short does the tool page backwards through LINE.
 
-Every message it returns is written to the archive, and every image is saved
-under the media directory as a backup before being attached to the result.
+Every message it returns is written to the archive. Image messages come back
+as message rows only; `get_image` fetches one image per request.
 """
 
 from __future__ import annotations
 
-import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Annotated, Any
 
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
-from fastmcp.utilities.types import Image
-from mcp.types import TextContent, ToolAnnotations
+from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from line_desktop_mcp import attach, lookup, when
+from line_desktop_mcp import budget, lookup, when
 from line_desktop_mcp.archive import Archive
 from line_desktop_mcp.reader import LineReader
 from line_desktop_mcp.view import row_to_view, to_row, to_view
@@ -39,6 +37,14 @@ ANNOTATIONS = ToolAnnotations(
     destructive_hint=False,
     idempotent_hint=True,
     open_world_hint=True,
+)
+
+
+#: Added to a dormant chat result so the model knows why no content arrived.
+_DORMANT_NOTE = (
+    "This chat is dormant: it has no recent activity inside LINE's active window, "
+    "so LINE does not return its message content. Only messages already in the "
+    "local archive are shown; open the chat in the LINE app to read the rest."
 )
 
 
@@ -75,19 +81,14 @@ def register(mcp: FastMCP, reader: LineReader, archive: Archive) -> None:
             int,
             Field(ge=1, le=50, description="Messages on each side when `around` is set."),
         ] = 5,
-        include_images: Annotated[
-            bool,
-            "Attach image content blocks. The image message rows are still returned when false.",
-        ] = True,
-        max_images: Annotated[
+        max_response_bytes: Annotated[
             int | None,
-            Field(ge=1, le=100, description="Maximum image attachments for this call."),
-        ] = 20,
-        max_image_bytes: Annotated[
-            int | None,
-            Field(ge=1, description="Do not attach an image larger than this many bytes."),
-        ] = None,
-    ) -> list[Any]:
+            Field(
+                ge=1,
+                description="Maximum serialized response frame in bytes; null removes the cap.",
+            ),
+        ] = budget.CONFIGURED_RESPONSE_BUDGET,
+    ) -> dict[str, Any]:
         """Read the newest messages of one LINE chat, oldest first.
 
         Pass `after` and `before` to read a time window instead of the newest
@@ -102,26 +103,36 @@ def register(mcp: FastMCP, reader: LineReader, archive: Archive) -> None:
         many messages appear on each side and `limit` is ignored. `around`
         cannot be combined with `after` or `before`.
 
-        Returns a JSON result plus the images those messages contain. Messages
-        are decrypted when the saved session holds the Letter Sealing keys; a
-        sealed message that cannot be opened has `sealed: true` and no text.
-        Every message read is stored in a local SQLite archive, and every image
-        is saved under the media directory before it is attached, so the next
-        call is cheaper and still works when LINE is unreachable.
+        Returns the chat, its message rows and the images as rows only: an
+        image message has `kind: "image"` and a `summary`, and `get_image`
+        fetches one image per request. Messages are decrypted when the saved
+        session holds the Letter Sealing keys; a sealed message that cannot be
+        opened has `sealed: true` and no text. Every message read is stored in
+        a local SQLite archive, so the next call is cheaper and still works
+        when LINE is unreachable.
 
-        Pass `include_images=false` to keep the image message rows but attach
-        no image blocks. `max_images` defaults to 20 and caps the attachments;
-        `max_image_bytes` adds an optional byte cap. The ids that were not
-        attached appear in `images_skipped`. Pass `max_images=null` to remove
-        the count cap for one call.
+        Every result fits the response budget. `max_response_bytes` defaults to
+        1,000,000 bytes (or LINE_DESKTOP_MCP_MAX_RESPONSE_BYTES); when the JSON
+        would exceed it, the oldest messages are dropped (`truncated: true`),
+        and if one remaining message still cannot fit, its text is cut with a
+        marker (`text_truncated: true`). Pass `null` to remove the cap for one
+        call. `response_bytes` reports the serialized frame size.
 
         Check `partial`: true means the page budget ran out before `limit`, so
         older messages were not reached. Check `stale`: true means LINE could
         not be reached and the result came from the local archive.
+
+        Dormant chats (outside LINE's active window) still resolve, but LINE
+        returns no message content for them. Such a result has `dormant: true`
+        and a `note`, and carries only rows already archived on this machine
+        (often none). When `dormant` is true, do not say the chat is empty:
+        tell the user LINE does not serve the messages until the chat is active
+        again and it can be read in the LINE app.
         """
         ready = reader.ensure_ready()
         resolved = lookup.resolve(reader, archive, chat)
         chat_mid = str(resolved["mid"])
+        dormant = resolved.get("active") is False
 
         if around and (after or before):
             raise ToolError("`around` already selects a window; drop `after`/`before`.")
@@ -161,52 +172,65 @@ def register(mcp: FastMCP, reader: LineReader, archive: Archive) -> None:
                 else row_to_view(entry["row"], names)
             )
 
-        image_items = [
-            (
-                str(entry["view"]["id"]),
-                entry.get("raw") or attach.raw_payload(entry.get("row") or {}),
-            )
-            for entry in ordered
-            if entry["view"].get("kind") == "image"
-        ]
-        if include_images:
-            images, images_failed, images_skipped = attach.attach_images(
-                reader,
-                archive,
-                chat_mid,
-                image_items,
-                max_images=max_images,
-                max_image_bytes=max_image_bytes,
-            )
-        else:
-            images, images_failed = [], []
-            images_skipped = [message_id for message_id, _raw in image_items]
+        kept = [entry["view"] for entry in ordered]
+        truncated = False
 
-        payload = {
-            "ok": True,
-            "chat": {
-                "mid": chat_mid,
-                "name": resolved.get("name"),
-                "kind": resolved.get("kind"),
-            },
-            "messages": [entry["view"] for entry in ordered],
-            "returned": len(ordered),
-            "window": {"after": after, "before": before},
-            "around": around,
-            "source": source,
-            "e2ee_ready": ready.e2ee_ready,
-            "stale": stale,
-            "partial": partial,
-            "images": [
-                {"message_id": message_id, "path": str(path)} for message_id, path in images
-            ],
-            "images_failed": images_failed,
-            "images_skipped": images_skipped,
-        }
+        def build(response_bytes: int) -> dict[str, Any]:
+            payload = {
+                "ok": True,
+                "chat": {
+                    "mid": chat_mid,
+                    "name": resolved.get("name"),
+                    "kind": resolved.get("kind"),
+                },
+                "messages": kept,
+                "returned": len(kept),
+                "window": {"after": after, "before": before},
+                "around": around,
+                "source": source,
+                "e2ee_ready": ready.e2ee_ready,
+                "stale": stale,
+                "partial": partial,
+                "dormant": dormant,
+                "truncated": truncated,
+                "response_bytes": response_bytes,
+                "max_response_bytes": max_response_bytes,
+            }
+            if dormant:
+                payload["note"] = _DORMANT_NOTE
+            return payload
 
-        blocks: list[Any] = [TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))]
-        blocks.extend(Image(path=str(path)) for _message_id, path in images)
-        return blocks
+        payload = budget.finalize(build, budget.payload_frame_bytes)
+        if max_response_bytes is not None:
+            while len(kept) > 1 and budget.payload_frame_bytes(payload) > max_response_bytes:
+                del kept[0]  # oldest first: keep the newest messages inside the budget
+                truncated = True
+                payload = budget.finalize(build, budget.payload_frame_bytes)
+            if kept and budget.payload_frame_bytes(payload) > max_response_bytes:
+                payload = _truncate_newest(kept, build, max_response_bytes)
+            if budget.payload_frame_bytes(payload) > max_response_bytes:
+                raise budget.budget_too_small(max_response_bytes)
+        return payload
+
+
+# -- response budget ---------------------------------------------------------
+def _truncate_newest(
+    kept: list[dict[str, Any]],
+    build: Callable[[int], dict[str, Any]],
+    max_response_bytes: int,
+) -> dict[str, Any]:
+    """Cut the newest remaining message's text so the frame fits the budget."""
+    newest = kept[-1]
+    original = newest.get("text") or ""
+    newest["text_truncated"] = True
+
+    def fits(candidate: str) -> bool:
+        newest["text"] = candidate
+        payload = budget.finalize(build, budget.payload_frame_bytes)
+        return budget.payload_frame_bytes(payload) <= max_response_bytes
+
+    budget.truncate_text_to_fit(original, fits)
+    return budget.finalize(build, budget.payload_frame_bytes)
 
 
 # -- collection --------------------------------------------------------------
@@ -253,13 +277,14 @@ def _collect_newest(
     _remember(entries, fresh)
 
     # Older messages: the archive first, which costs nothing and works offline.
+    # It is also all a dormant chat can give: LINE returns no messages for it.
     if entries:
         missing = limit - len(entries)
         if missing > 0:
             oldest_ms = min(entry["ms"] for entry in entries.values())
             for row in archive.messages(chat_mid, missing, before_ms=oldest_ms):
                 _remember_row(entries, from_archive, row)
-    elif stale:
+    else:
         for row in archive.messages(chat_mid, limit):
             _remember_row(entries, from_archive, row)
 

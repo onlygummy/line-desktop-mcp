@@ -14,6 +14,7 @@ search_messages(
     match: "substring" | "words" = "substring",
     since_days: int | None = None,
     sync: bool = False,
+    max_response_bytes: int | None = 1000000,
 )
 ```
 
@@ -26,10 +27,12 @@ search_messages(
   `kinds=["image"]` with no `query` is how you find photos and files, which
   never have text.
 - `chats` narrows the search to chat mids or names. Omit it to search every
-  archived chat. An ambiguous or unknown name fails with the candidate list, the
-  same way `get_messages` does.
+  archived chat. Each ref resolves against every chat on the account, including
+  old and dormant chats. An ambiguous or unknown name fails with the candidate
+  list, the same way `get_messages` does.
 - `limit` is 1 to 100 hits. `offset` skips hits for paging, and
-  `truncated: true` means more hits exist after this page.
+  `truncated: true` means more hits exist after this page or rows were dropped
+  to fit the response budget.
 - `after` and `before` take a date (`YYYY-MM-DD`) or an ISO timestamp. A bare
   date means local midnight, and `before` includes the whole day. When both
   `after` and `since_days` are given, `after` wins. An empty window is refused.
@@ -47,6 +50,11 @@ search_messages(
   newest page is read first so a message that arrived after the chat was
   archived can still match. `sync` needs `chats`; without them the call is
   refused, because paging every chat would take minutes.
+- `max_response_bytes` defaults to 1,000,000 bytes or
+  `LINE_DESKTOP_MCP_MAX_RESPONSE_BYTES`. Pass `null` to remove the cap for one
+  call. When the JSON exceeds the budget, hits are dropped from the end of the
+  result and `truncated` stays true. The result skeleton is never dropped; a
+  budget too small for it is a ToolError.
 
 A `query` only matches messages that have text: images, stickers, and sealed
 messages that could not be decrypted never match. Use `kinds` to find those.
@@ -54,7 +62,10 @@ messages that could not be decrypted never match. Use `kinds` to find those.
 Each call returns `{ok, query, scope, filters, hits[{chat{mid,name},
 message{...}, snippet}], returned, truncated, chats_hit[{mid,name,hits}],
 coverage{messages_scanned, messages_in_scope, messages_sealed, chats_total},
-api_pages}`.
+api_pages, response_bytes, max_response_bytes}`.
+
+- `response_bytes` is the serialized frame size, and `max_response_bytes`
+  echoes the effective cap (`null` when uncapped).
 
 - `filters` echoes what was applied:
   `{chats, kinds, after, before, from{mid,name}, order, match, offset}`.

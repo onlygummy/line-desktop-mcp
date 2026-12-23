@@ -186,8 +186,10 @@ class QRWindow:
     def start(self) -> None:
         """Launch the child and wait briefly, to notice a window that cannot open."""
         try:
+            # -I keeps the child from importing a `line_desktop_mcp` package
+            # that happens to sit in the server's working directory.
             self._proc = subprocess.Popen(
-                [sys.executable, "-m", "line_desktop_mcp.qr_window", "--title", self._title],
+                [sys.executable, "-I", "-m", "line_desktop_mcp.qr_window", "--title", self._title],
                 stdin=subprocess.PIPE,
                 # stdout belongs to the MCP protocol: never let the child near it.
                 stdout=subprocess.DEVNULL,

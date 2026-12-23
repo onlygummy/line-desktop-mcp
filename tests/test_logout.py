@@ -16,7 +16,6 @@ from stubs import FakeReader, StubMCP
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("LINE_DESKTOP_MCP_SESSION", str(tmp_path / "session.json"))
     monkeypatch.setenv("LINE_DESKTOP_MCP_DB", str(tmp_path / "archive.db"))
-    monkeypatch.setenv("LINE_DESKTOP_MCP_MEDIA", str(tmp_path / "media"))
     return tmp_path
 
 
@@ -35,8 +34,6 @@ def _call(reader: FakeReader) -> dict:
 def test_logout_revokes_and_deletes_the_session(home: Path) -> None:
     path = _session(home)
     (home / "archive.db").write_bytes(b"db")
-    (home / "media").mkdir()
-    (home / "media" / "m1.jpg").write_bytes(b"img")
     (home / "qr.txt").write_text("qr", encoding="utf-8")
     reader = FakeReader()
 
@@ -50,9 +47,8 @@ def test_logout_revokes_and_deletes_the_session(home: Path) -> None:
     assert not path.exists()
     assert not (home / "qr.txt").exists()
     assert reader.calls == ["revoke", "shutdown"]
-    # Data is not a credential: the archive and the images stay.
+    # Data is not a credential: the archive stays.
     assert (home / "archive.db").read_bytes() == b"db"
-    assert (home / "media" / "m1.jpg").exists()
 
 
 def test_logout_without_a_session_does_nothing(home: Path) -> None:
@@ -64,6 +60,16 @@ def test_logout_without_a_session_does_nothing(home: Path) -> None:
     assert result["session_deleted"] is False
     assert result["remote"] == "skipped"
     assert reader.calls == []
+
+
+def test_logout_without_a_session_still_removes_a_fallback_qr(home: Path) -> None:
+    qr = home / "qr.txt"
+    qr.write_text("qr", encoding="utf-8")
+
+    result = _call(FakeReader())
+
+    assert result["already_logged_out"] is True
+    assert not qr.exists()
 
 
 def test_a_failed_revoke_still_deletes_the_local_session(home: Path) -> None:

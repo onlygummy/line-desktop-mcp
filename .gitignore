@@ -18,8 +18,9 @@ session/
 tokens.json
 qr.txt
 
-# Local chat archive: plaintext messages plus downloaded media.
+# Local chat archive: plaintext messages.
 archive.db
 archive.db-wal
 archive.db-shm
+# Kept ignored so leftover media files from earlier versions cannot be committed.
 media/

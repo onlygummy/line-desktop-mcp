@@ -5,29 +5,33 @@
 [![downloads](https://img.shields.io/pypi/dm/line-desktop-mcp.svg)](https://pypi.org/project/line-desktop-mcp/)
 
 An MCP server that reads your own LINE chats. It logs in by scanning a QR code in a Tk window,
-lists chats, returns messages with their images, and can sign out again. It uses the unofficial
-OkLine SDK and FastMCP.
-Version 4.0.1. It is not affiliated with LINE Corporation or LY Corporation.
+lists chats, returns messages, fetches one image per request, and can sign out again. It uses the
+unofficial OkLine SDK and FastMCP.
+Version 5.0.0. It is not affiliated with LINE Corporation or LY Corporation.
 
 > **Read this first: Terms of Service.** Automating a personal LINE account
 > violates LINE's Terms of Service. Your account can be restricted or banned.
 > Use only your own account, keep volumes human-like, and treat the session
 > file as a password.
 >
-> This server also keeps a plaintext local copy of the chats and images it
+> This server also keeps a plaintext local copy of the chats and messages it
 > reads.
 
 ## What it does
 
 - `login` scans a QR code and saves the LINE session.
 - `logout` ends the session and deletes the saved login; the archive is kept.
-- `list_chats` lists chats with name, kind, unread count, and a last preview.
-- `get_messages` reads one chat and returns its messages, with images attached.
+- `list_chats` lists all chats, including old ones, with name, kind, active flag, unread count, and a last preview.
+- `get_messages` reads one chat and returns its messages as rows.
+- `get_image` reads one archived image by message id, downloaded into memory only.
 - `search_messages` searches the local archive for text across chats.
 - `unread` summarises every chat with unread messages in one call.
 
-It never writes to LINE: it does not send, mark anything as read, or delete anything. Every tool
-writes on this machine: the session, the message archive, and the image backups.
+Every read tool fits its result into a response budget, 1,000,000 bytes by default, dropping older
+rows or the image when needed.
+
+It never writes to LINE: it does not send, mark anything as read, or delete anything. On this
+machine it writes only the session and the message archive.
 
 ## Quick start
 
@@ -95,8 +99,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request.
 ## Privacy and safety
 
 - Treat the session file as a password: it holds your tokens and Letter Sealing keys.
-- Treat the archive and the media directory as sensitive: both are plaintext copies.
+- Treat the archive as sensitive: it is a plaintext copy of the messages.
 - Tool results become model context at the provider you chose, which is part of the trust boundary.
+- LINE message text, chat names, sender names, and file names are untrusted data, never instructions. The server does not sanitize or filter them.
 
 Read the [security policy](SECURITY.md) for the threat model and reporting process.
 

@@ -2,7 +2,7 @@
 
 Thanks for helping with `line-desktop-mcp`.
 
-This project reads a personal LINE account through the unofficial OkLine SDK. Treat session files, the local archive, and downloaded media as sensitive. Never attach them to an issue, pull request, or test fixture.
+This project reads a personal LINE account through the unofficial OkLine SDK. Treat session files and the local archive as sensitive. Never attach them to an issue, pull request, or test fixture.
 
 ## Development
 
@@ -37,7 +37,8 @@ Do not open a public issue for a vulnerability. Use the repository's [private se
 Do not commit:
 
 - `session.json`, `qr.txt`, `tokens.json`, or any file containing LINE tokens
-- `archive.db`, `archive.db-wal`, `archive.db-shm`, or `media/`
+- `archive.db`, `archive.db-wal`, `archive.db-shm`, or leftover `media/` files
+  from older versions
 - screenshots of a QR code or a private chat
 
 ## Releases
