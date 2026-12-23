@@ -16,7 +16,7 @@ from typing import Any
 from fastmcp.exceptions import ToolError
 
 from line_desktop_mcp.archive import Archive
-from line_desktop_mcp.reader import LineReader
+from line_desktop_mcp.reader import LineReader, is_placeholder_chat
 from line_desktop_mcp.view import match_chat
 
 
@@ -36,11 +36,15 @@ def directory(
 def directory_with_state(
     reader: LineReader, archive: Archive, *, refresh: bool = False
 ) -> tuple[list[dict[str, Any]], bool]:
-    """Chats, plus whether they came from the archive instead of LINE."""
+    """Chats, plus whether they came from the archive instead of LINE.
+
+    The offline answer drops rows still carrying a mid stub: an older archive
+    saved them before the live directory started hiding dormant unnamed chats.
+    """
     try:
         return directory(reader, archive, refresh=refresh), False
     except ToolError:
-        archived = archive.chats()
+        archived = [chat for chat in archive.chats() if not is_placeholder_chat(chat)]
         if archived:
             return archived, True
         raise

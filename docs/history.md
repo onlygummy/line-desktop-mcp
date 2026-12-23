@@ -63,6 +63,16 @@ Version 5 changes the tool API and stops writing image files to disk.
 - `logout` deletes a leftover fallback `qr.txt` even when `session.json` is
   already missing.
 
+## v5.0.1
+
+- `list_chats` and the shared chat directory omit a dormant chat that has no
+  resolvable name instead of listing it under a `Chat <mid>` stub. An active
+  unnamed chat keeps the stub, and counts, `unread`, and lookup by name or mid
+  follow the same directory.
+- The offline archive fallback drops archived rows named with that stub,
+  including rows saved by 5.0.0, and raises the original LINE ToolError when no
+  other archived chat remains.
+
 ## After v4
 
 The tool surface is `login`, `logout`, `list_chats`, `get_messages`,

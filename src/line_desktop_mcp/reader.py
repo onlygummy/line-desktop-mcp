@@ -254,14 +254,17 @@ class LineReader:
             self._names_at = time.monotonic()
 
     def directory(self, *, refresh: bool = False) -> list[dict[str, Any]]:
-        """Every chat, active or dormant, with a preview and an `active` flag.
+        """Every named chat and every active chat, with preview and `active` flag.
 
         `getMessageBoxes` returns one page at a time and marks whether more
         follow; the next page is asked for with the last chat of this page as
         `min_chat_id`. `active_only=False` includes chats that are hidden or
         have gone quiet so old rooms stay reachable by name and mid; a chat is
         `active` only when LINE's `activeOnly=true` listing also returns it.
-        LINE serves no message content for dormant chats. A cursor that
+        LINE serves no message content for dormant chats. A dormant chat that
+        no chat name, contact name or last sender can name is omitted instead
+        of being listed under a `Chat <mid>` stub; an active one keeps the stub
+        so an unread message from a stranger is not lost. A cursor that
         repeats, an empty page, or `hasNext=false` ends the walk.
         """
         with self._lock:
@@ -296,12 +299,17 @@ class LineReader:
                 sender = str(last.get("from") or "")
                 if sender and sender != me:
                     name = names.get(sender) or ""
+            active = mid in active_ids
+            if not name and not active:
+                # A dormant chat with only a mid stub is noise in the listing:
+                # LINE returns no content for it and cannot name it.
+                continue
             directory.append(
                 {
                     "mid": mid,
-                    "name": name or f"Chat {mid[:6]}",
+                    "name": name or placeholder_name(mid),
                     "kind": _chat_kind(chat.get("type"), mid),
-                    "active": mid in active_ids,
+                    "active": active,
                     "unread": int(box.get("unreadCount") or 0),
                     "last_ms": _message_ms(last) or None,
                     "last_preview": self._preview(last, names),
@@ -504,4 +512,15 @@ def _chat_kind(chat_type: Any, mid: str) -> str:
     return {"c": "group", "r": "room", "u": "dm"}.get(head, "dm")
 
 
-__all__ = ["LineReader", "Ready", "kind_name"]
+def placeholder_name(mid: str) -> str:
+    """The stand-in name for a chat that LINE and contacts cannot name."""
+    return f"Chat {mid[:6]}"
+
+
+def is_placeholder_chat(chat: Mapping[str, Any]) -> bool:
+    """True when a chat row only has the stand-in name for its mid."""
+    mid = str(chat.get("mid") or "")
+    return bool(mid) and str(chat.get("name") or "") == placeholder_name(mid)
+
+
+__all__ = ["LineReader", "Ready", "is_placeholder_chat", "kind_name", "placeholder_name"]

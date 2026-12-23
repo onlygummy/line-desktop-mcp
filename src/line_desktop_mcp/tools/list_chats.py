@@ -47,8 +47,10 @@ def register(mcp: FastMCP, reader: LineReader, archive: Archive) -> None:
         (`stale: true` says the data came from the archive). `total` counts the
         chats after filtering and before the limit; `truncated` is true when
         more chats exist than `limit` returned. Each chat has `active`; a
-        dormant chat (`active: false`, quiet outside LINE's active window) is
-        listed, but LINE returns no message content for it.
+        named dormant chat (`active: false`, quiet outside LINE's active
+        window) stays listed, but LINE returns no message content for it. A
+        dormant chat that LINE cannot name and no contact names is omitted
+        instead of showing a `Chat <mid>` stub; an active one keeps the stub.
 
         Every result fits the response budget: `max_response_bytes` defaults
         to 1,000,000 bytes (or LINE_DESKTOP_MCP_MAX_RESPONSE_BYTES). Chats are

@@ -7,7 +7,7 @@
 An MCP server that reads your own LINE chats. It logs in by scanning a QR code in a Tk window,
 lists chats, returns messages, fetches one image per request, and can sign out again. It uses the
 unofficial OkLine SDK and FastMCP.
-Version 5.0.0. It is not affiliated with LINE Corporation or LY Corporation.
+Version 5.0.1. It is not affiliated with LINE Corporation or LY Corporation.
 
 > **Read this first: Terms of Service.** Automating a personal LINE account
 > violates LINE's Terms of Service. Your account can be restricted or banned.
@@ -21,7 +21,7 @@ Version 5.0.0. It is not affiliated with LINE Corporation or LY Corporation.
 
 - `login` scans a QR code and saves the LINE session.
 - `logout` ends the session and deletes the saved login; the archive is kept.
-- `list_chats` lists all chats, including old ones, with name, kind, active flag, unread count, and a last preview.
+- `list_chats` lists named chats, including old and dormant ones, with name, kind, active flag, unread count, and a last preview; unnamed dormant chats are omitted.
 - `get_messages` reads one chat and returns its messages as rows.
 - `get_image` reads one archived image by message id, downloaded into memory only.
 - `search_messages` searches the local archive for text across chats.
